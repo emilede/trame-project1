@@ -11,3 +11,5 @@ build/
 .DS_Store
 .vscode/
 .idea/
+eq_data.csv
+coastlines-split-4326/
