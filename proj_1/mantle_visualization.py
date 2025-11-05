@@ -15,6 +15,7 @@ from vtkmodules.util.numpy_support import numpy_to_vtk
 import netCDF4 as nc
 import numpy as np
 import glob
+import asyncio
 
 from trame.app import get_server
 from trame.ui.vuetify import SinglePageLayout
@@ -231,6 +232,9 @@ state.temp_min = None  # Will be set after first data load
 state.temp_max = None
 state.data_min = 0  # Actual data range
 state.data_max = 1000
+state.is_playing = False  # Animation control
+state.animation_speed = 1.0  # Steps per second
+state.loop_animation = True
 
 # Connect state changes to update function
 state.change("timestep", "variable")(update_visualization)
@@ -243,14 +247,9 @@ def update_fps_display():
 # UI Layout
 with SinglePageLayout(server) as layout:
     layout.title.set_text("Mantle Convection Visualization")
+    layout.icon.click = lambda: setattr(state, 'drawer', not state.drawer)
 
     with layout.toolbar:
-        # Toggle button for control panel
-        vuetify.VBtn(
-            icon=True,
-            click="drawer = !drawer",
-            children=[vuetify.VIcon("mdi-tune")],
-        )
         vuetify.VSpacer()
         vuetify.VSelect(
             label="Variable",
@@ -285,6 +284,7 @@ with SinglePageLayout(server) as layout:
             absolute=True,
             temporary=True,
             hide_overlay=True,
+            
             style="z-index: 1;",
         ):
             vuetify.VCardTitle("Control Panel")
@@ -329,6 +329,7 @@ with SinglePageLayout(server) as layout:
 
 # Start the server
 if __name__ == "__main__":
+    # Start server normally
     server.start()
 
 
