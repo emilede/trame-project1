@@ -13,3 +13,5 @@ build/
 .idea/
 eq_data.csv
 coastlines-split-4326/
+*.nc
+*.tgz

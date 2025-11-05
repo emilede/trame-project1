@@ -123,7 +123,7 @@ renderWindowInteractor = vtkRenderWindowInteractor()
 renderWindowInteractor.SetRenderWindow(renderWindow)
 renderWindowInteractor.GetInteractorStyle().SetCurrentStyleToTrackballCamera()
 
-# FPS callback function
+# FPS callback function - called after each render
 def update_fps(_obj, _event):
     global last_frame_time
 
@@ -138,11 +138,8 @@ def update_fps(_obj, _event):
         fps = round(1.0 / avg_frame_time, 2) if avg_frame_time > 0 else 0.0
         fps_text.SetInput(f"FPS: {fps}")
 
-    renderWindow.Render()
-
-# Add timer for FPS updates (every 100ms)
-renderWindowInteractor.AddObserver('TimerEvent', update_fps)
-timer_id = renderWindowInteractor.CreateRepeatingTimer(100)
+# Add observer to track actual renders
+renderWindow.AddObserver('EndEvent', update_fps)
 
 # Show the window
 renderWindow.Render()

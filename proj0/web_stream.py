@@ -1,6 +1,6 @@
 import pandas as pd
 import time
-from collections import deque
+import asyncio
 from vtkmodules.vtkCommonCore import vtkPoints
 from vtk import (
     vtkFloatArray,
@@ -107,6 +107,30 @@ renderWindowInteractor = vtkRenderWindowInteractor()
 renderWindowInteractor.SetRenderWindow(renderWindow)
 renderWindowInteractor.GetInteractorStyle().SetCurrentStyleToTrackballCamera()
 
+# Track all renders for FPS calculation
+def on_any_render(_obj, _event):
+    global render_count, last_fps_update
+    render_count += 1
+
+    current_time = time.time()
+    elapsed = current_time - last_fps_update
+
+    # Update FPS every 0.5 seconds
+    if elapsed >= 0.5:
+        fps = render_count / elapsed
+        state.fps = round(fps, 2)
+        render_count = 0
+        last_fps_update = current_time
+
+def check_idle():
+    """Check if we've gone idle (no renders) and reset FPS to 0"""
+    current_time = time.time()
+    if current_time - last_fps_update > 1.0:  # No renders for 1 second
+        if state.fps != 0:
+            state.fps = 0.0
+
+renderWindow.AddObserver('EndEvent', on_any_render)
+
 # -----------------------------------------------------------------------------
 # Get a server to work with
 # -----------------------------------------------------------------------------
@@ -119,9 +143,9 @@ max_days = df['days_since_start'].max()
 state.time_days = max_days  # Start showing all earthquakes
 
 # FPS tracking
-frame_times = deque(maxlen=30)  # Keep last 30 frame times
-last_frame_time = None
 state.fps = 0.0
+render_count = 0
+last_fps_update = time.time()
 
 # After creating initial actor
 eq_actor = create_earthquake_actor(df)
@@ -138,20 +162,7 @@ scalar_bar.SetPosition(0.88, 0.1)  # Position on right side
 renderer.AddActor2D(scalar_bar)
 
 def update_earthquakes(time_days, **kwargs):
-    global current_eq_actor, last_frame_time
-
-    # FPS tracking
-    current_time = time.time()
-    if last_frame_time is not None:
-        frame_time = current_time - last_frame_time
-        frame_times.append(frame_time)
-
-        # Calculate average FPS from recent frames
-        if len(frame_times) > 0:
-            avg_frame_time = sum(frame_times) / len(frame_times)
-            state.fps = round(1.0 / avg_frame_time, 2) if avg_frame_time > 0 else 0.0
-
-    last_frame_time = current_time
+    global current_eq_actor
 
     # Filter earthquakes up to selected time
     filtered_df = df[df['days_since_start'] <= time_days]
@@ -182,9 +193,9 @@ def reset_camera(**kwargs):
 
 with SinglePageLayout(server) as layout:
     layout.title.set_text("Earthquake visualization")
-    
+
     with layout.content:
-        view = vtk_widgets.VtkRemoteView(renderWindow)
+        view = vtk_widgets.VtkRemoteView(renderWindow, interactive_quality=80, interactive_ratio=1)
         ctrl.view_update = view.update
         ctrl.view_reset_camera = view.reset_camera
     
@@ -209,7 +220,15 @@ with SinglePageLayout(server) as layout:
 # Main
 # -----------------------------------------------------------------------------
 
+async def fps_monitor():
+    """Background task to reset FPS when idle"""
+    while True:
+        await asyncio.sleep(0.5)
+        check_idle()
+
 if __name__ == "__main__":
+    # Start FPS monitoring task
+    server.controller.on_server_ready.add(lambda **kwargs: asyncio.create_task(fps_monitor()))
     server.start()
 
 
