@@ -20,6 +20,25 @@ from trame.app import get_server
 from trame.ui.vuetify import SinglePageLayout
 from trame.widgets import vtk as vtk_widgets
 from trame.widgets import vuetify
+import time
+
+last_time = time.time()
+frame_count = 0
+
+def update_fps():
+    global last_time, frame_count
+    frame_count += 1
+    now = time.time()
+    if now - last_time >= 1.0:
+        fps = frame_count / (now - last_time)
+        state.fps = round(fps, 1)
+        ctrl.update_fps_display()
+        frame_count = 0
+        last_time = now
+
+def on_end_render(caller, event):
+    update_fps()
+
 
 nc_files = sorted(glob.glob("spherical*.nc"))
 
@@ -27,6 +46,7 @@ nc_files = sorted(glob.glob("spherical*.nc"))
 renderer = vtkRenderer()
 render_window = vtkRenderWindow()
 render_window.AddRenderer(renderer)
+render_window.AddObserver("EndEvent", on_end_render)
 
 render_window_interactor = vtkRenderWindowInteractor()
 render_window_interactor.SetRenderWindow(render_window)
@@ -150,19 +170,37 @@ def update_visualization(timestep, variable, **kwargs):
     # Set data on the existing volume_mapper
     volume_mapper.SetInputData(vtk_data)
 
+    # Update state with actual data range
+    state.data_min = float(data_min)
+    state.data_max = float(data_max)
+
+    # Initialize temp_min/max if not set
+    if state.temp_min is None:
+        state.temp_min = float(data_min)
+    if state.temp_max is None:
+        state.temp_max = float(data_max)
+
+    # Use clipped range or full range
+    clip_min = state.temp_min if state.temp_min is not None else data_min
+    clip_max = state.temp_max if state.temp_max is not None else data_max
+
     # Update transfer functions
     color_func.RemoveAllPoints()
     opacity_func.RemoveAllPoints()
 
-    # Simple color map (blue to red)
-    color_func.AddRGBPoint(data_min, 0.0, 0.0, 1.0)
-    color_func.AddRGBPoint((data_min + data_max) / 2, 0.0, 1.0, 0.0)
-    color_func.AddRGBPoint(data_max, 1.0, 0.0, 0.0)
+    # Simple color map (blue to red) - using clipped range
+    color_func.AddRGBPoint(clip_min, 0.0, 0.0, 1.0)
+    color_func.AddRGBPoint((clip_min + clip_max) / 2, 0.0, 1.0, 0.0)
+    color_func.AddRGBPoint(clip_max, 1.0, 0.0, 0.0)
 
-    # Opacity ramp
-    opacity_func.AddPoint(data_min, 0.0)
-    opacity_func.AddPoint((data_min + data_max) / 2, 0.1)
-    opacity_func.AddPoint(data_max, 0.8)
+    # Opacity ramp - hide values outside clipped range
+    opacity_func.AddPoint(data_min, 0.0)  # Fully transparent at data min
+    opacity_func.AddPoint(clip_min, 0.0)  # Transparent until clip min
+    opacity_func.AddPoint(clip_min + 0.01, 0.0)  # Start showing
+    opacity_func.AddPoint((clip_min + clip_max) / 2, 0.1)
+    opacity_func.AddPoint(clip_max - 0.01, 0.8)
+    opacity_func.AddPoint(clip_max, 0.0)  # Hide above clip max
+    opacity_func.AddPoint(data_max, 0.0)  # Fully transparent at data max
 
     volume.GetProperty().SetColor(color_func)
     volume.GetProperty().SetScalarOpacity(opacity_func)
@@ -181,20 +219,38 @@ variables = [
 # Create server AFTER VTK setup
 server = get_server(client_type="vue2")
 state, ctrl = server.state, server.controller
+state.fps = 0.0
+
 
 # Initialize state
 state.timestep = 0
 state.variable = "temperature"
 state.max_timestep = len(nc_files) - 1
+state.drawer = True  # Control panel visibility
+state.temp_min = None  # Will be set after first data load
+state.temp_max = None
+state.data_min = 0  # Actual data range
+state.data_max = 1000
 
 # Connect state changes to update function
 state.change("timestep", "variable")(update_visualization)
+state.change("temp_min", "temp_max")(update_visualization)
+
+@ctrl.add("update_fps_display")
+def update_fps_display():
+    state.dirty("fps")
 
 # UI Layout
 with SinglePageLayout(server) as layout:
     layout.title.set_text("Mantle Convection Visualization")
-    
+
     with layout.toolbar:
+        # Toggle button for control panel
+        vuetify.VBtn(
+            icon=True,
+            click="drawer = !drawer",
+            children=[vuetify.VIcon("mdi-tune")],
+        )
         vuetify.VSpacer()
         vuetify.VSelect(
             label="Variable",
@@ -203,7 +259,14 @@ with SinglePageLayout(server) as layout:
             hide_details=True,
             style="max-width: 300px",
         )
-
+        vuetify.VSpacer()
+        vuetify.VChip(
+            text_color="white",
+            color="deep-purple accent-4",
+            small=True,
+            children=["FPS: {{ fps }}"],
+        )
+        vuetify.VSpacer()
         vuetify.VSlider(
             label="Timestep",
             v_model=("timestep", 0),
@@ -215,6 +278,52 @@ with SinglePageLayout(server) as layout:
         )
 
     with layout.content:
+        # Control Panel Drawer
+        with vuetify.VNavigationDrawer(
+            v_model=("drawer", True),
+            width=350,
+            absolute=True,
+            temporary=True,
+            hide_overlay=True,
+            style="z-index: 1;",
+        ):
+            vuetify.VCardTitle("Control Panel")
+            vuetify.VDivider()
+
+            # Temperature Range Filtering Section
+            with vuetify.VCard(flat=True, style="padding: 16px;"):
+                vuetify.VCardSubtitle("Temperature Range Filter", classes="px-0 pb-2")
+
+                vuetify.VSlider(
+                    label="Min Temperature",
+                    v_model=("temp_min",),
+                    min=("data_min",),
+                    max=("data_max",),
+                    step=0.1,
+                    thumb_label=True,
+                    dense=True,
+                )
+
+                vuetify.VSlider(
+                    label="Max Temperature",
+                    v_model=("temp_max",),
+                    min=("data_min",),
+                    max=("data_max",),
+                    step=0.1,
+                    thumb_label=True,
+                    dense=True,
+                )
+
+                # Reset button
+                vuetify.VBtn(
+                    "Reset Range",
+                    block=True,
+                    outlined=True,
+                    small=True,
+                    click="temp_min = data_min; temp_max = data_max",
+                )
+
+        # Main view
         view = vtk_widgets.VtkRemoteView(render_window, interactive_quality=80, interactive_ratio=1)
         ctrl.view_update = view.update
 
