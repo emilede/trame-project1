@@ -244,6 +244,74 @@ state.change("temp_min", "temp_max")(update_visualization)
 def update_fps_display():
     state.dirty("fps")
 
+@ctrl.add("toggle_animation")
+def toggle_animation():
+    state.is_playing = not state.is_playing
+
+@ctrl.add("camera_reset")
+def camera_reset():
+    renderer.ResetCamera()
+    ctrl.view_update()
+
+@ctrl.add("camera_front")
+def camera_front():
+    camera = renderer.GetActiveCamera()
+    camera.SetPosition(0, 0, 1)
+    camera.SetFocalPoint(0, 0, 0)
+    camera.SetViewUp(0, 1, 0)
+    renderer.ResetCamera()
+    ctrl.view_update()
+
+@ctrl.add("camera_side")
+def camera_side():
+    camera = renderer.GetActiveCamera()
+    camera.SetPosition(1, 0, 0)
+    camera.SetFocalPoint(0, 0, 0)
+    camera.SetViewUp(0, 1, 0)
+    renderer.ResetCamera()
+    ctrl.view_update()
+
+@ctrl.add("camera_top")
+def camera_top():
+    camera = renderer.GetActiveCamera()
+    camera.SetPosition(0, 1, 0)
+    camera.SetFocalPoint(0, 0, 0)
+    camera.SetViewUp(0, 0, -1)
+    renderer.ResetCamera()
+    ctrl.view_update()
+
+@ctrl.add("camera_bottom")
+def camera_bottom():
+    camera = renderer.GetActiveCamera()
+    camera.SetPosition(0, -1, 0)
+    camera.SetFocalPoint(0, 0, 0)
+    camera.SetViewUp(0, 0, 1)
+    renderer.ResetCamera()
+    ctrl.view_update()
+
+@ctrl.add_task("on_server_ready")
+async def animation_task(**kwargs):
+    """Async task that handles animation loop"""
+    while True:
+        if state.is_playing:
+            # Calculate delay based on animation speed
+            delay = 1.0 / state.animation_speed
+
+            # Increment timestep using 'with state' to flush changes
+            with state:
+                if state.timestep < state.max_timestep:
+                    state.timestep += 1
+                elif state.loop_animation:
+                    state.timestep = 0
+                else:
+                    state.is_playing = False
+
+            # Wait for the appropriate delay
+            await asyncio.sleep(delay)
+        else:
+            # When not playing, just check periodically
+            await asyncio.sleep(0.1)
+
 # UI Layout
 with SinglePageLayout(server) as layout:
     layout.title.set_text("Mantle Convection Visualization")
@@ -284,10 +352,85 @@ with SinglePageLayout(server) as layout:
             absolute=True,
             temporary=True,
             hide_overlay=True,
-            
             style="z-index: 1;",
         ):
             vuetify.VCardTitle("Control Panel")
+            vuetify.VDivider()
+
+            # Animation Controls Section
+            with vuetify.VCard(flat=True, style="padding: 16px;"):
+                vuetify.VCardSubtitle("Animation", classes="px-0 pb-2")
+
+                # Play/Pause button
+                vuetify.VBtn(
+                    "{{ is_playing ? 'Pause' : 'Play' }}",
+                    block=True,
+                    color="primary",
+                    click=ctrl.toggle_animation,
+                    prepend_icon="{{ is_playing ? 'mdi-pause' : 'mdi-play' }}",
+                )
+
+                vuetify.VSlider(
+                    label="Speed (steps/sec)",
+                    v_model=("animation_speed", 1.0),
+                    min=0.1,
+                    max=10,
+                    step=0.1,
+                    thumb_label=True,
+                    dense=True,
+                )
+
+                vuetify.VCheckbox(
+                    label="Loop Animation",
+                    v_model=("loop_animation", True),
+                    dense=True,
+                    hide_details=True,
+                )
+
+            vuetify.VDivider()
+
+            # Camera Presets Section
+            with vuetify.VCard(flat=True, style="padding: 16px;"):
+                vuetify.VCardSubtitle("Camera Views", classes="px-0 pb-2")
+
+                # First row: Front, Side
+                with vuetify.VRow(classes="ma-0", dense=True):
+                    with vuetify.VCol(cols=6, classes="pa-1"):
+                        vuetify.VBtn(
+                            "Front",
+                            block=True,
+                            small=True,
+                            outlined=True,
+                            click=ctrl.camera_front,
+                        )
+                    with vuetify.VCol(cols=6, classes="pa-1"):
+                        vuetify.VBtn(
+                            "Side",
+                            block=True,
+                            small=True,
+                            outlined=True,
+                            click=ctrl.camera_side,
+                        )
+
+                # Second row: Top, Bottom
+                with vuetify.VRow(classes="ma-0", dense=True):
+                    with vuetify.VCol(cols=6, classes="pa-1"):
+                        vuetify.VBtn(
+                            "Top",
+                            block=True,
+                            small=True,
+                            outlined=True,
+                            click=ctrl.camera_top,
+                        )
+                    with vuetify.VCol(cols=6, classes="pa-1"):
+                        vuetify.VBtn(
+                            "Bottom",
+                            block=True,
+                            small=True,
+                            outlined=True,
+                            click=ctrl.camera_bottom,
+                        )
+
             vuetify.VDivider()
 
             # Temperature Range Filtering Section
