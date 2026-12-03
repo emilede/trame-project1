@@ -1,17 +1,18 @@
-venv/
+# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-*.so
+*.py[cod]
 *.egg-info/
-dist/
-build/
-.DS_Store
+.venv/
+venv/
+.env
+
+# Editors / OS
 .vscode/
 .idea/
-eq_data.csv
-coastlines-split-4326/
+.DS_Store
+
+# Large data, kept locally next to the scripts (see each README)
 *.nc
 *.tgz
+eq_data.csv
+coastlines-split-4326/

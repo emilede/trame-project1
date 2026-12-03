@@ -1,3 +1,8 @@
+
+# Data files are looked up next to this script; switch there so it runs from any directory.
+import os as _os
+_os.chdir(_os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)))))
+
 import time as _time
 _T0 = _time.perf_counter()
 def _mark(label):

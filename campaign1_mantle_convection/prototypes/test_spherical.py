@@ -7,6 +7,11 @@ This tests different ways to render spherical coordinate data in VTK/Trame:
 3. Verify coordinate transformations are correct
 """
 
+# Data files are looked up next to this script; switch there so it runs from any directory.
+import os as _os
+_os.chdir(_os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..')))
+
+
 from vtkmodules.vtkCommonDataModel import vtkStructuredGrid
 from vtkmodules.vtkCommonCore import vtkPoints
 from vtkmodules.vtkRenderingCore import (
