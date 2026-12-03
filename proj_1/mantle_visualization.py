@@ -1,3 +1,8 @@
+import time as _time
+_T0 = _time.perf_counter()
+def _mark(label):
+    print(f"[STARTUP] {label}: {(_time.perf_counter() - _T0) * 1000:.1f} ms")
+
 from vtkmodules.vtkCommonDataModel import vtkImageData, vtkPiecewiseFunction
 from vtkmodules.vtkRenderingCore import (
     vtkRenderer,
@@ -8,6 +13,7 @@ from vtkmodules.vtkRenderingCore import (
 )
 from vtkmodules.vtkRenderingVolumeOpenGL2 import vtkOpenGLGPUVolumeRayCastMapper
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleSwitch
+from vtkmodules.vtkCommonCore import vtkObject
 import vtkmodules.vtkRenderingOpenGL2
 from vtkmodules.vtkCommonDataModel import vtkStructuredGrid
 from vtkmodules.vtkCommonCore import vtkPoints
@@ -16,6 +22,9 @@ import netCDF4 as nc
 import numpy as np
 import glob
 import asyncio
+import os
+import sys
+import atexit
 
 from trame.app import get_server
 from trame.ui.vuetify import SinglePageLayout
@@ -23,8 +32,29 @@ from trame.widgets import vtk as vtk_widgets
 from trame.widgets import vuetify
 import time
 
+_mark("imports done")
+
+# Benchmark mode: BENCH=1 runs 30s of continuous camera rotation and reports FPS stats
+BENCH = os.environ.get("BENCH", "0") == "1"
+BENCH_SAMPLES = 30
+fps_samples = []
+
+if BENCH:
+    vtkObject.GlobalWarningDisplayOff()
+
 last_time = time.time()
 frame_count = 0
+_first_frame_logged = False
+_first_update_logged = False
+
+def report_fps_stats():
+    arr = np.array(fps_samples)
+    print(f"\n[BENCH] FPS over {len(arr)} samples ({len(arr)}s of cycling timesteps):")
+    print(f"  samples: {[round(x, 2) for x in fps_samples]}")
+    print(f"  mean = {arr.mean():.2f}")
+    print(f"  std  = {arr.std(ddof=1):.2f}")
+    print(f"  min  = {arr.min():.2f}")
+    print(f"  max  = {arr.max():.2f}")
 
 def update_fps():
     global last_time, frame_count
@@ -34,10 +64,23 @@ def update_fps():
         fps = frame_count / (now - last_time)
         state.fps = round(fps, 1)
         ctrl.update_fps_display()
+        if BENCH:
+            fps_samples.append(fps)
+            if len(fps_samples) >= BENCH_SAMPLES:
+                report_fps_stats()
+                sys.exit(0)
         frame_count = 0
         last_time = now
 
 def on_end_render(caller, event):
+    global _first_frame_logged, last_time, frame_count
+    if not _first_frame_logged:
+        _mark("first frame rendered")
+        _first_frame_logged = True
+        # Reset window so first sample isn't polluted by startup time
+        last_time = time.time()
+        frame_count = 0
+        return
     update_fps()
 
 
@@ -48,6 +91,7 @@ renderer = vtkRenderer()
 render_window = vtkRenderWindow()
 render_window.AddRenderer(renderer)
 render_window.AddObserver("EndEvent", on_end_render)
+render_window.SetSize(1280, 720)
 
 render_window_interactor = vtkRenderWindowInteractor()
 render_window_interactor.SetRenderWindow(render_window)
@@ -64,6 +108,7 @@ color_func = vtkColorTransferFunction()
 opacity_func = vtkPiecewiseFunction()
 renderer.AddVolume(volume)
 renderer.SetBackground(0.1, 0.1, 0.1)
+_mark("vtk setup done")
 
 
 
@@ -81,18 +126,7 @@ def read_data(timestep, variable):
     data = ds.variables[variable][:]   # Shape: (180, 201, 360)
     
     ds.close()
-    
-    # Now we need to decide: do we want to properly convert to spherical,
-    # or start simple with a rectangular grid?
-    
-    # For now, let's just see what the data values look like:
-    print(f"Data shape: {data.shape}")
-    print(f"Data range: {data.min()} to {data.max()}")
-    print(f"Coordinate ranges:")
-    print(f"  Lat: {lats.min()} to {lats.max()}")
-    print(f"  Lon: {lons.min()} to {lons.max()}")
-    print(f"  Radius: {radii.min()} to {radii.max()}")
-    
+
     return data, lats, lons, radii
 
 def create_vtk_grid_cartesian(data, lats, lons, radii):
@@ -115,98 +149,77 @@ def create_vtk_grid_cartesian(data, lats, lons, radii):
     
     return image_data
 
-def create_vtk_grid_spherical(data, lats, lons, radii):
-    
-    # Create structured grid
-    grid = vtkStructuredGrid()
-    grid.SetDimensions(len(lons), len(radii), len(lats))
-    
-    # Create points for spherical → Cartesian conversion
-    points = vtkPoints()
-    scalar_data = []
-    
-    # Loop through grid: lat (Z), radius (Y), lon (X)
-    for k, lat in enumerate(lats):
-        for j, r in enumerate(radii):
-            for i, lon in enumerate(lons):
-                # Convert spherical to Cartesian
-                lat_rad = np.deg2rad(lat)
-                lon_rad = np.deg2rad(lon)
-                
-                x = r * np.cos(lat_rad) * np.cos(lon_rad)
-                y = r * np.cos(lat_rad) * np.sin(lon_rad)
-                z = r * np.sin(lat_rad)
-                
-                points.InsertNextPoint(x, y, z)
-                scalar_data.append(data[k, j, i])
-    
-    grid.SetPoints(points)
-    
-    # Add scalar data
-    vtk_array = numpy_to_vtk(np.array(scalar_data))
-    vtk_array.SetName("scalars")
-    grid.GetPointData().SetScalars(vtk_array)
-    
-    return grid
-
 def load_and_convert_data(timestep, variable, use_spherical=False):
     # Read the raw data
     data, lats, lons, radii = read_data(timestep, variable)
     
-    # Choose conversion method
-    if use_spherical:
-        vtk_data = create_vtk_grid_spherical(data, lats, lons, radii)
-    else:
-        vtk_data = create_vtk_grid_cartesian(data, lats, lons, radii)
+    vtk_data = create_vtk_grid_cartesian(data, lats, lons, radii)
     
     # Return VTK data and data range for color mapping
     return vtk_data, data.min(), data.max()
 
-def update_visualization(timestep, variable, **kwargs):
-    """Update the visualization when timestep or variable changes"""
+_current_data_min = 0.0
+_current_data_max = 1.0
 
-    # Load data using Cartesian (GPU mapper requires vtkImageData)
-    vtk_data, data_min, data_max = load_and_convert_data(timestep, variable, use_spherical=False)
 
-    # Set data on the existing volume_mapper
-    volume_mapper.SetInputData(vtk_data)
+def update_transfer_functions(**kwargs):
+    """Update color/opacity LUTs from current state. Cheap — no data reload."""
+    data_min = _current_data_min
+    data_max = _current_data_max
 
-    # Update state with actual data range
-    state.data_min = float(data_min)
-    state.data_max = float(data_max)
-
-    # Initialize temp_min/max if not set
-    if state.temp_min is None:
-        state.temp_min = float(data_min)
-    if state.temp_max is None:
-        state.temp_max = float(data_max)
-
-    # Use clipped range or full range
     clip_min = state.temp_min if state.temp_min is not None else data_min
     clip_max = state.temp_max if state.temp_max is not None else data_max
 
-    # Update transfer functions
+    # Relative epsilon so the LUT texture stays small.
+    # An absolute 0.01 over a 3300-wide range forces VTK to request a 524288-entry
+    # texture, which exceeds the Mac OpenGL cap (16384) and falls back to a wrong LUT.
+    span = max(clip_max - clip_min, 1e-6)
+    eps = span * 0.001
+
     color_func.RemoveAllPoints()
     opacity_func.RemoveAllPoints()
 
-    # Simple color map (blue to red) - using clipped range
     color_func.AddRGBPoint(clip_min, 0.0, 0.0, 1.0)
     color_func.AddRGBPoint((clip_min + clip_max) / 2, 0.0, 1.0, 0.0)
     color_func.AddRGBPoint(clip_max, 1.0, 0.0, 0.0)
 
-    # Opacity ramp - hide values outside clipped range
-    opacity_func.AddPoint(data_min, 0.0)  # Fully transparent at data min
-    opacity_func.AddPoint(clip_min, 0.0)  # Transparent until clip min
-    opacity_func.AddPoint(clip_min + 0.01, 0.0)  # Start showing
+    opacity_func.AddPoint(data_min, 0.0)
+    opacity_func.AddPoint(clip_min, 0.0)
+    opacity_func.AddPoint(clip_min + eps, 0.0)
     opacity_func.AddPoint((clip_min + clip_max) / 2, 0.1)
-    opacity_func.AddPoint(clip_max - 0.01, 0.8)
-    opacity_func.AddPoint(clip_max, 0.0)  # Hide above clip max
-    opacity_func.AddPoint(data_max, 0.0)  # Fully transparent at data max
+    opacity_func.AddPoint(clip_max - eps, 0.8)
+    opacity_func.AddPoint(clip_max, 0.0)
+    opacity_func.AddPoint(data_max, 0.0)
 
     volume.GetProperty().SetColor(color_func)
     volume.GetProperty().SetScalarOpacity(opacity_func)
 
     ctrl.view_update()
+
+
+def update_visualization(timestep, variable, **kwargs):
+    """Reload the volume when timestep or variable changes."""
+    global _current_data_min, _current_data_max
+
+    vtk_data, data_min, data_max = load_and_convert_data(timestep, variable, use_spherical=False)
+    volume_mapper.SetInputData(vtk_data)
+
+    _current_data_min = float(data_min)
+    _current_data_max = float(data_max)
+    state.data_min = _current_data_min
+    state.data_max = _current_data_max
+
+    if state.temp_min is None:
+        state.temp_min = _current_data_min
+    if state.temp_max is None:
+        state.temp_max = _current_data_max
+
+    update_transfer_functions()
+
+    global _first_update_logged
+    if not _first_update_logged:
+        _mark("first data load done")
+        _first_update_logged = True
 
 # Available variables for the dropdown
 variables = [
@@ -238,7 +251,51 @@ state.loop_animation = True
 
 # Connect state changes to update function
 state.change("timestep", "variable")(update_visualization)
-state.change("temp_min", "temp_max")(update_visualization)
+state.change("temp_min", "temp_max")(update_transfer_functions)
+
+
+def _camera_tuple(getter):
+    return tuple(round(v, 4) for v in getter())
+
+
+def print_settings(label="STATE"):
+    """Print the current Trame UI state + camera params for screenshot reproduction."""
+    cam = renderer.GetActiveCamera()
+    pos = _camera_tuple(cam.GetPosition)
+    fp = _camera_tuple(cam.GetFocalPoint)
+    vu = _camera_tuple(cam.GetViewUp)
+    print(f"\n[{label}]")
+    print(f"  timestep   = {state.timestep}")
+    print(f"  variable   = {state.variable!r}")
+    print(f"  temp_min   = {state.temp_min}")
+    print(f"  temp_max   = {state.temp_max}")
+    print(f"  camera     position={pos}  focal={fp}  view_up={vu}")
+
+
+# Per-change LIVE printing was removed — it flushed 5+ lines on the event loop
+# every state change, which stalls animation playback. Final settings still get
+# dumped via atexit (_print_final_for_vtk).
+
+
+def _print_final_for_vtk():
+    """At exit, dump settings in a copy-paste-ready format for mantle_vtk.py CONFIG."""
+    cam = renderer.GetActiveCamera()
+    pos = _camera_tuple(cam.GetPosition)
+    fp = _camera_tuple(cam.GetFocalPoint)
+    vu = _camera_tuple(cam.GetViewUp)
+    print("\n[FINAL — paste into mantle_vtk.py CONFIG block]")
+    print(f"TIMESTEP = {state.timestep}")
+    print(f"VARIABLE = {state.variable!r}")
+    print(f"TEMP_MIN = {state.temp_min}")
+    print(f"TEMP_MAX = {state.temp_max}")
+    print("# CAMERA preset doesn't capture custom orbits — for an exact match, paste these")
+    print("# after apply_camera_preset(CAMERA) at the bottom of mantle_vtk.py:")
+    print(f"# renderer.GetActiveCamera().SetPosition{pos}")
+    print(f"# renderer.GetActiveCamera().SetFocalPoint{fp}")
+    print(f"# renderer.GetActiveCamera().SetViewUp{vu}")
+
+
+atexit.register(_print_final_for_vtk)
 
 @ctrl.add("update_fps_display")
 def update_fps_display():
@@ -290,8 +347,25 @@ def camera_bottom():
     ctrl.view_update()
 
 @ctrl.add_task("on_server_ready")
+async def benchmark_task(**kwargs):
+    """Cycle through timesteps back-to-back for FPS benchmark (BENCH=1)."""
+    if not BENCH:
+        return
+    print(f"[BENCH] Starting {BENCH_SAMPLES}s benchmark (cycling timesteps)...")
+    # Let initial setup settle so first samples reflect steady-state pipeline rate
+    await asyncio.sleep(2)
+    n = state.max_timestep + 1
+    i = state.timestep
+    while True:
+        i = (i + 1) % n
+        with state:
+            state.timestep = i
+        await asyncio.sleep(0)
+
+@ctrl.add_task("on_server_ready")
 async def animation_task(**kwargs):
     """Async task that handles animation loop"""
+    _mark("server ready")
     while True:
         if state.is_playing:
             # Calculate delay based on animation speed
@@ -466,8 +540,15 @@ with SinglePageLayout(server) as layout:
                     click="temp_min = data_min; temp_max = data_max",
                 )
 
-        # Main view
-        view = vtk_widgets.VtkRemoteView(render_window, interactive_quality=80, interactive_ratio=1)
+        # Main view — fixed 1280x720 so FPS is comparable to the pure-VTK benchmark.
+        # interactive_ratio=1 / still_ratio=1 => server renders at widget's pixel size.
+        view = vtk_widgets.VtkRemoteView(
+            render_window,
+            interactive_quality=100,
+            interactive_ratio=1,
+            still_ratio=1,
+            style="width: 1280px; height: 720px; display: block; margin: 0 auto;",
+        )
         ctrl.view_update = view.update
 
 # Start the server
