@@ -1,3 +1,8 @@
+
+# Data files are looked up next to this script; switch there so it runs from any directory.
+import os as _os
+_os.chdir(_os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..')))
+
 from trame.app import get_server
 from trame.ui.vuetify3 import SinglePageLayout
 from trame.widgets import vuetify3, vtk as vtk_widgets
